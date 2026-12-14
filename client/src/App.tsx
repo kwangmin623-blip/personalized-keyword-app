@@ -1,40 +1,19 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim, setFailureNoticeText } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
-import { api } from "./api";
 import {
-  Baby, Bookmark, CalendarDays, Coins, HeartPulse, Home, Lock, MapPin, Search,
+  Baby, Bookmark, CalendarDays, Coins, HeartPulse, Home, Lock, LogOut, MapPin, Search,
   Smartphone, Sparkles, TrendingUp, type LucideIcon,
 } from "lucide-react";
+import type { CardDTO, TitleDTO } from "../../server/src/reco";
 import {
-  AVOID_BY_CAT, CATEGORIES, CATEGORY_META, EXAMPLE_BLOGS, KEYWORD_POOL, LEVELS,
-  LEVEL_DESC, TONES, TONE_DESC, analysisFor, cpcFor, customKeywordItem,
-  detectCategory, googleMetricsFor, googleTitlesFor, hashtagsFor, hookTypeFor,
-  introFor, metaDescriptionFor, naverTitlesFor, outlineFor, relatedFor, slugFor,
-  type BlogProfile, type Category, type KeywordItem, type Level,
-} from "./data";
-
-const FIELDS = actionFields<typeof Actions>();
-setFailureNoticeText(() => "저장하지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+  AVOID_BY_CAT, CATEGORIES, CATEGORY_META, EXAMPLE_BLOGS, LEVELS, LEVEL_DESC, TONES, TONE_DESC,
+  type BlogProfile, type Category, type Level,
+} from "../../shared/catalog";
+import { PLAN, PLANS, isPlan, type Plan } from "../../shared/plans";
+import { api } from "./api";
 
 type Tab = "home" | "scan" | "saved" | "pricing";
-type Plan = "free" | "basic" | "pro";
 type Filter = "all" | "deadline" | "blue" | "chance";
-
-const PLAN: Record<Plan, {
-  name: string; price: number; priceYear: number; tagline: string;
-  recs: number; titles: number; scans: number; slug: boolean; cpc: boolean; weekly: boolean;
-  features: string[];
-}> = {
-  free: { name: "Free", price: 0, priceYear: 0, tagline: "가볍게 하루 세 개", recs: 3, titles: 1, scans: 3, slug: false, cpc: false, weekly: false,
-    features: ["맞춤 키워드 3개", "네이버·구글 제목 각 1개", "해시태그 10개", "직접 검사 하루 3회", "완료·패스 기록"] },
-  basic: { name: "베이직", price: 9900, priceYear: 99000, tagline: "매일 쓰는 블로거", recs: 8, titles: 3, scans: 10, slug: true, cpc: false, weekly: false,
-    features: ["맞춤 키워드 8개", "네이버·구글 제목 각 3개", "영문 슬러그·메타 설명", "H2 목차와 도입 문장", "기한·금액 후킹 라벨", "직접 검사 하루 10회"] },
-  pro: { name: "프로", price: 19900, priceYear: 199000, tagline: "수익까지 계산하는 운영자", recs: 12, titles: 3, scans: Infinity, slug: true, cpc: true, weekly: true,
-    features: ["맞춤 키워드 전체", "예상 CPC와 수익성 점수", "주간 발행표 자동 편성", "직접 검사 무제한", "베이직의 모든 기능"] },
-};
 
 const CATEGORY_ICONS: Record<Category, LucideIcon> = {
   경제: Coins, 여행맛집: MapPin, 생활: Home, 건강: HeartPulse,
@@ -42,36 +21,9 @@ const CATEGORY_ICONS: Record<Category, LucideIcon> = {
 };
 
 const fmt = (n: number) => n.toLocaleString("ko-KR");
+const errorText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
-function overlapsWritten(kw: string, written: string): boolean {
-  return written.split(",").map((s) => s.trim()).filter(Boolean)
-    .some((w) => kw.includes(w) || w.includes(kw));
-}
-
-interface Scored { item: KeywordItem; fit: number; reason: string }
-
-function recommend(blog: BlogProfile, excluded: Set<string>): { list: Scored[]; excludedCount: number } {
-  const power: Record<Level, number> = { 신생: 0, 성장: 1, 준최적: 2, 최적: 3 };
-  const p = power[blog.level] ?? 1;
-  let excludedCount = 0;
-  const scored: (Scored & { score: number })[] = [];
-  for (const item of KEYWORD_POOL) {
-    if (item.cat !== blog.topic) continue;
-    const avoidHere = AVOID_BY_CAT[blog.topic].some((a) => item.kw.includes(a.kw) || a.kw.includes(item.kw));
-    if (avoidHere || overlapsWritten(item.kw, blog.writtenTopics) || excluded.has(item.kw)) { excludedCount += 1; continue; }
-    const score = Math.log10(item.vol) * 18 + Math.min(16, (item.vol / Math.max(1, item.docs)) * 1.6)
-      + (item.deadline ? 12 : 0) - Math.max(0, item.comp - (30 + p * 14)) * 0.9;
-    scored.push({
-      item, score,
-      fit: Math.max(55, Math.min(97, Math.round(28 + score * 0.6))),
-      reason: item.comp <= 30 + p * 14 ? `${blog.level} 블로그가 노려 볼 만한 경쟁도예요` : "검색량은 크지만 경쟁이 센 편이에요",
-    });
-  }
-  scored.sort((a, b) => b.score - a.score);
-  return { list: scored.map(({ item, fit, reason }) => ({ item, fit, reason })), excludedCount };
-}
-
-export function App() {
+export function App({ email, onLogout }: { email: string; onLogout: () => void }) {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<Tab>("home");
   const [selectedKey, setSelectedKey] = useState(EXAMPLE_BLOGS[0]?.key ?? "");
@@ -82,7 +34,6 @@ export function App() {
   const [toneOverride, setToneOverride] = useState("");
   const [experienced, setExperienced] = useState(false);
   const [showBlogForm, setShowBlogForm] = useState(false);
-  const [scanCount, setScanCount] = useState(0);
   const [scanHistory, setScanHistory] = useState<string[]>([]);
 
   useEffect(() => { window.scrollTo({ top: 0 }); }, [tab]);
@@ -93,7 +44,10 @@ export function App() {
   }, [notice]);
 
   const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["state"] });
+    void queryClient.invalidateQueries({ queryKey: ["home"] });
+  };
 
   const myBlogs: BlogProfile[] = (state.data?.blogs ?? []).map((b) => ({
     key: `my-${b.id}`, name: b.name,
@@ -108,19 +62,20 @@ export function App() {
   const blog: BlogProfile | undefined = baseBlog
     ? { ...baseBlog, level: levelOverride || baseBlog.level, tone: toneOverride || baseBlog.tone }
     : undefined;
-  const plan: Plan = state.data?.plan === "free" || state.data?.plan === "basic" ? state.data.plan : "pro";
+  const plan: Plan = isPlan(state.data?.plan) ? state.data.plan : "free";
   const planConf = PLAN[plan];
-
-  const excluded = useMemo(() => {
-    const set = new Set<string>();
-    for (const f of state.data?.feedback ?? []) if (blog && f.blogKey === blog.key) set.add(f.keyword);
-    return set;
-  }, [state.data?.feedback, blog]);
-
-  const { list, excludedCount } = useMemo(
-    () => (blog ? recommend(blog, excluded) : { list: [], excludedCount: 0 }),
-    [blog, excluded],
-  );
+  const view = blog ? {
+    blogKey: blog.key,
+    level: levelOverride || undefined,
+    tone: toneOverride || undefined,
+    experienced,
+  } : null;
+  const homeQ = useQuery({
+    queryKey: ["home", view, filter],
+    queryFn: () => api.getHome({ ...view!, filter }),
+    enabled: Boolean(view) && state.isSuccess,
+    placeholderData: (prev) => prev,
+  });
   const savedSet = useMemo(() => {
     const set = new Set<string>();
     for (const s of state.data?.saved ?? []) set.add(`${s.blogKey}::${s.keyword}`);
@@ -128,9 +83,9 @@ export function App() {
   }, [state.data?.saved]);
 
   const toggleSave = useMutation({
-    mutationFn: (args: { blogKey: string; blogName: string; keyword: string; title: string }) => api.toggleSave(args),
+    mutationFn: (args: { blogKey: string; keyword: string; title: string }) => api.toggleSave(args),
     onSuccess: (res, args) => setNotice(res.saved ? `「${args.keyword}」 저장했어요.` : `「${args.keyword}」 저장을 취소했어요.`),
-    onError: () => setNotice("저장하지 못했어요. 다시 눌러 주세요."),
+    onError: (e) => setNotice(errorText(e, "저장하지 못했어요. 다시 눌러 주세요.")),
     onSettled: invalidate,
   });
   const setFeedback = useMutation({
@@ -141,7 +96,7 @@ export function App() {
         : args.kind === "notfit" ? `「${args.keyword}」 패스하고 다음 순위를 올렸어요.`
         : `「${args.keyword}」 제외를 풀었어요.`);
     },
-    onError: () => setNotice("표시하지 못했어요. 다시 눌러 주세요."),
+    onError: (e) => setNotice(errorText(e, "표시하지 못했어요. 다시 눌러 주세요.")),
     onSettled: invalidate,
   });
   const deleteBlog = useMutation({
@@ -150,13 +105,6 @@ export function App() {
     onError: () => setNotice("삭제하지 못했어요."),
     onSettled: invalidate,
   });
-  const setPlan = useMutation({
-    mutationFn: (p: Plan) => api.setPlan({ plan: p }),
-    onSuccess: (_res, p) => setNotice(`${PLAN[p].name} 요금제로 전환했어요. 프로토타입이라 결제는 없어요.`),
-    onError: () => setNotice("요금제를 바꾸지 못했어요."),
-    onSettled: invalidate,
-  });
-
   const copyText = async (text: string, label: string) => {
     try { await navigator.clipboard.writeText(text); setNotice(`${label} 복사했어요.`); }
     catch { setNotice("복사가 막혔어요. 글자를 길게 눌러 직접 복사해 주세요."); }
@@ -165,28 +113,24 @@ export function App() {
   if (!blog) return null;
   const today = new Date();
   const dateLine = `${today.getFullYear()}.${String(today.getMonth() + 1).padStart(2, "0")}.${String(today.getDate()).padStart(2, "0")} (${"일월화수목금토"[today.getDay()]})`;
-  const filtered = list.filter((s) => {
-    if (filter === "deadline") return Boolean(s.item.deadline);
-    if (filter === "blue") return s.item.comp <= 42;
-    if (filter === "chance") return analysisFor(s.item, blog).chance === "높음";
-    return true;
-  });
-  const visible = filtered.slice(0, planConf.recs);
-  const lockedCount = Math.max(0, filtered.length - visible.length);
-  const deadlineCount = list.filter((s) => s.item.deadline).length;
-  const doneCount = (state.data?.feedback ?? []).filter((f) => f.blogKey === blog.key && f.kind === "written").length;
+  const home = homeQ.data;
+  const visible = home?.cards ?? [];
+  const lockedCount = home?.lockedCount ?? 0;
+  const excludedCount = home?.excludedCount ?? 0;
+  const doneCount = home?.doneCount ?? 0;
+  const progressMax = Math.max(1, home?.revealedToday ?? 0);
+  const progressPct = Math.min(100, Math.round((doneCount / progressMax) * 100));
 
-  const cardProps = (s: Scored) => ({
-    scored: s, blog, plan, experienced,
-    saved: savedSet.has(`${blog.key}::${s.item.kw}`),
-    onSave: () => toggleSave.mutate({ blogKey: blog.key, blogName: blog.name, keyword: s.item.kw, title: naverTitlesFor(s.item, blog.tone, { experienced })[0] ?? "" }),
-    onFeedback: (kind: "written" | "notfit") => setFeedback.mutate({ blogKey: blog.key, keyword: s.item.kw, kind }),
+  const cardProps = (c: CardDTO) => ({
+    card: c, blog, plan,
+    saved: savedSet.has(`${blog.key}::${c.kw}`),
+    onSave: () => toggleSave.mutate({ blogKey: blog.key, keyword: c.kw, title: c.naverTitles[0]?.text ?? "" }),
+    onFeedback: (kind: "written" | "notfit") => setFeedback.mutate({ blogKey: blog.key, keyword: c.kw, kind }),
     onCopy: copyText, onPricing: () => setTab("pricing"),
   });
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur">
         <div className="mx-auto flex w-full max-w-5xl items-center gap-3 px-4 py-3">
           <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--text)] text-base font-extrabold text-[var(--bg)]">픽</span>
@@ -200,6 +144,10 @@ export function App() {
               ● {plan === "free" ? "FREE" : planConf.name}
             </button>
             <span className="mono text-[10px] text-[var(--dim)]">{dateLine}</span>
+            <button type="button" onClick={onLogout} aria-label={`${email} 로그아웃`}
+              className="flex items-center gap-1 text-[11px] font-bold text-[var(--dim)]">
+              <LogOut aria-hidden="true" className="h-3 w-3" />로그아웃
+            </button>
           </div>
         </div>
       </header>
@@ -218,13 +166,13 @@ export function App() {
                 제목은 마감·금액이 실제 사실일 때만 후킹하고, 나머지는 짧고 자연스럽게 뽑아요.
               </p>
               <div className="mt-4 flex items-center gap-3">
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--surface2)]" role="progressbar" aria-label="오늘 작성 진행" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((doneCount / Math.max(1, Math.min(planConf.recs, list.length))) * 100))}>
-                  <div className="h-full rounded-full bg-[var(--text)] transition-all" style={{ width: `${Math.min(100, (doneCount / Math.max(1, Math.min(planConf.recs, list.length))) * 100)}%` }} />
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--surface2)]" role="progressbar" aria-label="오늘 작성 진행" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPct}>
+                  <div className="h-full rounded-full bg-[var(--text)] transition-all" style={{ width: `${progressPct}%` }} />
                 </div>
-                <span className="mono text-xs text-[var(--dim)]">완료 {doneCount} / {Math.min(planConf.recs, list.length)}</span>
+                <span className="mono text-xs text-[var(--dim)]">완료 {Math.min(doneCount, progressMax)} / {home?.revealedToday ?? 0}</span>
               </div>
               <dl className="mt-4 grid grid-cols-3 gap-2 text-center">
-                {[["8개", "카테고리"], [`${list.length}개`, "맞춤 키워드"], [`${deadlineCount}개`, "기한 걸린 키워드"]].map(([v, l]) => (
+                {[["8개", "카테고리"], [`${home?.totalCount ?? 0}개`, "맞춤 키워드"], [`${home?.deadlineCount ?? 0}개`, "기한 걸린 키워드"]].map(([v, l]) => (
                   <div key={l} className="rounded-[var(--radius)] bg-[var(--surface)] px-2 py-3 ring-1 ring-[var(--border)]">
                     <dd className="text-xl font-extrabold">{v}</dd>
                     <dt className="text-xs font-semibold text-[var(--dim)]">{l}</dt>
@@ -317,7 +265,7 @@ export function App() {
             <section aria-label="맞춤 키워드 추천" className="mt-6">
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="text-xl font-extrabold">맞춤 키워드 {visible.length}개</h2>
-                <span className="text-xs font-semibold text-[var(--dim)]">{planConf.name} 요금제 · 최대 {planConf.recs}개</span>
+                <span className="text-xs font-semibold text-[var(--dim)]">{planConf.name} 요금제 · 분야별 하루 {planConf.recs}개</span>
               </div>
               <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="키워드 필터">
                 {([["all", "전체"], ["deadline", "기한 걸린 것"], ["blue", "경쟁 낮은 것"], ["chance", "노출 가능성 높음"]] as [Filter, string][]).map(([key, label]) => (
@@ -325,26 +273,36 @@ export function App() {
                     className={`rounded-full px-3.5 py-2 text-sm font-bold ${filter === key ? "bg-[var(--text)] text-[var(--bg)]" : "bg-[var(--surface)] ring-1 ring-[var(--border)]"}`}>{label}</button>
                 ))}
               </div>
-              {state.isPending ? <p className="mt-4 text-sm text-[var(--dim)]">불러오는 중이에요…</p>
-                : visible.length === 0 ? (
+              {state.isPending || homeQ.isPending ? <p className="mt-4 text-sm text-[var(--dim)]">불러오는 중이에요…</p>
+                : homeQ.isError ? (
+                  <p role="alert" className="mt-4 rounded-[var(--radius)] bg-[var(--surface)] p-5 text-sm leading-relaxed ring-1 ring-[var(--border)]">
+                    {errorText(homeQ.error, "추천을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.")}
+                  </p>
+                ) : visible.length === 0 ? (
                   <p className="mt-4 rounded-[var(--radius)] bg-[var(--surface)] p-5 text-sm leading-relaxed text-[var(--dim)] ring-1 ring-[var(--border)]">
-                    이 조건에 맞는 키워드가 없어요. 필터를 전체로 바꿔 보세요.
+                    {lockedCount > 0 ? "오늘 이 분야에서 열 수 있는 키워드를 다 썼어요." : "이 조건에 맞는 키워드가 없어요. 필터를 전체로 바꿔 보세요."}
                   </p>
                 ) : (
                   <ol className="mt-3 grid gap-3 md:grid-cols-2">
-                    {visible.map((s, i) => (
-                      <KeywordCard key={s.item.kw} {...cardProps(s)} rank={i + 1}
-                        open={openKw === s.item.kw}
-                        onToggle={() => setOpenKw(openKw === s.item.kw ? "" : s.item.kw)} />
+                    {visible.map((c, i) => (
+                      <KeywordCard key={c.kw} {...cardProps(c)} rank={i + 1}
+                        open={openKw === c.kw}
+                        onToggle={() => setOpenKw(openKw === c.kw ? "" : c.kw)} />
                     ))}
                   </ol>
                 )}
               {lockedCount > 0 && (
                 <div className="mt-3 rounded-[var(--radius)] border border-dashed border-[var(--border)] bg-[var(--surface)] p-5 text-center">
                   <Lock aria-hidden="true" className="mx-auto h-5 w-5 text-[var(--dim)]" />
-                  <p className="mt-2 text-sm font-bold">나머지 {lockedCount}개는 {plan === "free" ? "베이직" : "프로"}부터 열려요</p>
-                  <p className="mt-1 text-sm text-[var(--dim)]">{filtered.slice(visible.length, visible.length + 3).map((s) => s.item.kw).join(", ")} …</p>
-                  <button type="button" onClick={() => setTab("pricing")} className="mt-3 rounded-full bg-[var(--text)] px-5 py-2.5 text-sm font-bold text-[var(--bg)]">요금제 보기</button>
+                  {plan === "pro" ? (
+                    <p className="mt-2 text-sm font-bold">오늘 이 분야에서 열 수 있는 {planConf.recs}개를 다 썼어요. 나머지 {lockedCount}개는 내일 열려요.</p>
+                  ) : (
+                    <>
+                      <p className="mt-2 text-sm font-bold">나머지 {lockedCount}개는 {plan === "free" ? "베이직" : "프로"}부터 열려요</p>
+                      <p className="mt-1 text-sm text-[var(--dim)]">완료나 패스로 빼도 오늘 열리는 수는 같아요. 내일 새로 {planConf.recs}개가 열려요.</p>
+                      <button type="button" onClick={() => setTab("pricing")} className="mt-3 rounded-full bg-[var(--text)] px-5 py-2.5 text-sm font-bold text-[var(--bg)]">요금제 보기</button>
+                    </>
+                  )}
                 </div>
               )}
             </section>
@@ -355,27 +313,26 @@ export function App() {
                 <span className="mono text-[10px] tracking-widest text-[var(--gold)]">PRO</span>
               </h2>
               <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">기한이 가까운 키워드부터 요일별로 나눴어요.</p>
-              <div className="relative mt-3">
-                <ol className={`grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7 ${planConf.weekly ? "" : "pointer-events-none select-none blur-[3px]"}`} aria-hidden={!planConf.weekly}>
-                  {["월", "화", "수", "목", "금", "토", "일"].map((day, i) => {
-                    const kw = [...list].sort((a, b) => Number(Boolean(b.item.deadline)) - Number(Boolean(a.item.deadline)))[i]?.item;
-                    const isToday = day === "일월화수목금토"[today.getDay()];
+              {home?.weekly ? (
+                <ol className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                  {home.weekly.map((w) => {
+                    const isToday = w.day === "일월화수목금토"[today.getDay()];
                     return (
-                      <li key={day} className={`rounded-[var(--radius)] p-3 ring-1 ${isToday ? "bg-[var(--accent)] text-[var(--on-accent)] ring-[var(--accent)]" : "bg-[var(--surface)] ring-[var(--border)]"}`}>
-                        <p className={`text-xs font-extrabold ${isToday ? "" : "text-[var(--dim)]"}`}>{day}요일{isToday ? " · 오늘" : ""}</p>
-                        <p className="mt-1.5 text-sm font-extrabold leading-snug">{kw?.kw ?? "쉬는 날"}</p>
-                        {kw?.deadline && <p className={`mt-1 text-xs font-bold ${isToday ? "" : "text-[var(--coral)]"}`}>{kw.deadline}</p>}
+                      <li key={w.day} className={`rounded-[var(--radius)] p-3 ring-1 ${isToday ? "bg-[var(--accent)] text-[var(--on-accent)] ring-[var(--accent)]" : "bg-[var(--surface)] ring-[var(--border)]"}`}>
+                        <p className={`text-xs font-extrabold ${isToday ? "" : "text-[var(--dim)]"}`}>{w.day}요일{isToday ? " · 오늘" : ""}</p>
+                        <p className="mt-1.5 text-sm font-extrabold leading-snug">{w.kw ?? "쉬는 날"}</p>
+                        {w.deadline && <p className={`mt-1 text-xs font-bold ${isToday ? "" : "text-[var(--coral)]"}`}>{w.deadline}</p>}
                       </li>
                     );
                   })}
                 </ol>
-                {!planConf.weekly && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-[var(--radius)] bg-[var(--bg)]/60 p-4 text-center">
-                    <p className="text-sm font-bold">프로에서 7일치 발행 순서를 자동으로 짜 드려요.</p>
-                    <button type="button" onClick={() => setTab("pricing")} className="rounded-full bg-[var(--text)] px-5 py-2.5 text-sm font-bold text-[var(--bg)]">프로로 열기</button>
-                  </div>
-                )}
-              </div>
+              ) : (
+                <div className="mt-3 rounded-[var(--radius)] border border-dashed border-[var(--border)] bg-[var(--surface)] p-5 text-center">
+                  <Lock aria-hidden="true" className="mx-auto h-5 w-5 text-[var(--dim)]" />
+                  <p className="mt-2 text-sm font-bold">프로에서 7일치 발행 순서를 자동으로 짜 드려요.</p>
+                  <button type="button" onClick={() => setTab("pricing")} className="mt-3 rounded-full bg-[var(--text)] px-5 py-2.5 text-sm font-bold text-[var(--bg)]">요금제 보기</button>
+                </div>
+              )}
             </section>
 
             <section aria-label="피할 키워드" className="mt-8">
@@ -394,9 +351,10 @@ export function App() {
 
         {tab === "scan" && (
           <ScanTab blog={blog} plan={plan} experienced={experienced} setExperienced={setExperienced}
-            scanCount={scanCount} setScanCount={setScanCount}
+            levelOverride={levelOverride} toneOverride={toneOverride}
+            scansToday={state.data?.scansToday ?? 0} onScanned={invalidate}
             history={scanHistory} setHistory={setScanHistory}
-            savedSet={savedSet} cardProps={cardProps} onPricing={() => setTab("pricing")} onNotice={setNotice} />
+            cardProps={cardProps} onPricing={() => setTab("pricing")} onNotice={setNotice} />
         )}
 
         {tab === "saved" && (
@@ -407,7 +365,7 @@ export function App() {
         )}
 
         {tab === "pricing" && (
-          <PricingTab plan={plan} onPick={(p) => setPlan.mutate(p)} />
+          <PricingTab plan={plan} />
         )}
 
         {notice && (
@@ -449,49 +407,43 @@ function SectionTitle({ children, right }: { children: ReactNode; right?: ReactN
 }
 
 interface CardProps {
-  scored: Scored; rank: number; blog: BlogProfile; plan: Plan; experienced: boolean;
+  card: CardDTO; rank: number; blog: BlogProfile; plan: Plan;
   open: boolean; saved: boolean;
   onToggle: () => void; onSave: () => void;
   onFeedback: (kind: "written" | "notfit") => void;
   onCopy: (text: string, label: string) => void; onPricing: () => void;
 }
 
-function KeywordCard({ scored, rank, blog, plan, experienced, open, saved, onToggle, onSave, onFeedback, onCopy, onPricing }: CardProps) {
-  const { item, fit, reason } = scored;
+function KeywordCard({ card, rank, blog, plan, open, saved, onToggle, onSave, onFeedback, onCopy, onPricing }: CardProps) {
   const conf = PLAN[plan];
-  const meta = CATEGORY_META[item.cat];
-  const naver = naverTitlesFor(item, blog.tone, { experienced }).slice(0, conf.titles);
-  const google = googleTitlesFor(item).slice(0, conf.titles);
-  const hashtags = hashtagsFor(item);
-  const analysis = analysisFor(item, blog);
-  const gMetrics = googleMetricsFor(item, blog);
-  const cpc = cpcFor(item);
-  const outline = outlineFor(item);
-  const related = relatedFor(item);
+  const meta = CATEGORY_META[card.cat];
+  const naver = card.naverTitles;
+  const google = card.googleTitles;
+  const hashtags = card.hashtags;
+  const a = card.analysis;
+  const seo = card.seo;
+  const cpc = card.cpc;
 
-  const titleList = (titles: string[], name: string, badge: string, color: string, sub: string, footer: ReactNode) => (
+  const titleList = (titles: TitleDTO[], name: string, badge: string, color: string, sub: string, footer: ReactNode) => (
     <div className="rounded-lg bg-[var(--surface2)] p-3.5 ring-1 ring-[var(--border)]">
       <p className="flex items-center gap-2">
         <span aria-hidden="true" className="flex h-6 w-6 items-center justify-center rounded-md text-sm font-extrabold text-white" style={{ background: color }}>{badge}</span>
         <span className="font-extrabold">{name} 제목 {titles.length}개</span>
-        <button type="button" onClick={() => onCopy(titles.join("\n"), `${name} 제목 전체`)} className="ml-auto rounded-full bg-[var(--surface)] px-3 py-1 text-xs font-extrabold ring-1 ring-[var(--border)]">전체 복사</button>
+        <button type="button" onClick={() => onCopy(titles.map((t) => t.text).join("\n"), `${name} 제목 전체`)} className="ml-auto rounded-full bg-[var(--surface)] px-3 py-1 text-xs font-extrabold ring-1 ring-[var(--border)]">전체 복사</button>
       </p>
       <p className="mt-1 text-xs font-semibold text-[var(--dim)]">{sub}</p>
       <ul className="mt-3 space-y-2.5">
-        {titles.map((t, i) => {
-          const hook = conf.slug ? hookTypeFor(t, item) : null;
-          return (
-            <li key={t} className="flex items-start justify-between gap-2">
-              <span className="text-sm leading-relaxed">
-                <span className="mono mr-1.5 text-xs text-[var(--dim)]">{String(i + 1).padStart(2, "0")}</span>
-                {t}
-                {hook && <span className="ml-2 inline-block rounded px-1.5 py-0.5 align-middle text-[11px] font-extrabold" style={{ background: "var(--lime)", color: "var(--lime-ink)" }}>{hook}</span>}
-              </span>
-              <button type="button" aria-label={`${name} 제목 복사: ${t}`} onClick={() => onCopy(t, `${name} 제목`)}
-                className="shrink-0 rounded-full bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold ring-1 ring-[var(--border)]">복사</button>
-            </li>
-          );
-        })}
+        {titles.map((t, i) => (
+          <li key={t.text} className="flex items-start justify-between gap-2">
+            <span className="text-sm leading-relaxed">
+              <span className="mono mr-1.5 text-xs text-[var(--dim)]">{String(i + 1).padStart(2, "0")}</span>
+              {t.text}
+              {t.hook && <span className="ml-2 inline-block rounded px-1.5 py-0.5 align-middle text-[11px] font-extrabold" style={{ background: "var(--lime)", color: "var(--lime-ink)" }}>{t.hook}</span>}
+            </span>
+            <button type="button" aria-label={`${name} 제목 복사: ${t.text}`} onClick={() => onCopy(t.text, `${name} 제목`)}
+              className="shrink-0 rounded-full bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold ring-1 ring-[var(--border)]">복사</button>
+          </li>
+        ))}
       </ul>
       {conf.titles === 1 && <p className="mt-2.5 text-xs text-[var(--dim)]">베이직부터 제목 3개씩 열려요.</p>}
       <div className="mt-3 border-t border-[var(--border)] pt-3">{footer}</div>
@@ -504,29 +456,31 @@ function KeywordCard({ scored, rank, blog, plan, experienced, open, saved, onTog
       <div className="flex flex-wrap items-center gap-2">
         <span className="mono text-[11px] text-[var(--dim)]">{rank === 0 ? "SCAN" : String(rank).padStart(2, "0")}</span>
         <span className="rounded px-2 py-0.5 text-xs font-extrabold" style={{ color: meta.color, background: "var(--surface2)" }}>{meta.label}</span>
-        {item.deadline && <span className="mono ml-auto -rotate-1 rounded border border-[var(--coral)] px-2 py-0.5 text-[11px] font-bold text-[var(--coral)]">{item.deadline}</span>}
+        {card.deadline && <span className="mono ml-auto -rotate-1 rounded border border-[var(--coral)] px-2 py-0.5 text-[11px] font-bold text-[var(--coral)]">{card.deadline}</span>}
       </div>
-      <button type="button" aria-expanded={open} aria-label={`${item.kw} 제목과 목차 ${open ? "접기" : "열기"}`} onClick={onToggle} className="mt-1 w-full text-left">
+      <button type="button" aria-expanded={open} aria-label={`${card.kw} 제목과 목차 ${open ? "접기" : "열기"}`} onClick={onToggle} className="mt-1 w-full text-left">
         <span className="flex items-start justify-between gap-3">
-          <span className="text-lg font-extrabold leading-snug">{item.kw}</span>
-          <span className="shrink-0 rounded-full px-2.5 py-1 text-sm font-extrabold" style={{ background: "var(--lime)", color: "var(--lime-ink)" }}>맞춤 {fit}점</span>
+          <span className="text-lg font-extrabold leading-snug">{card.kw}</span>
+          <span className="shrink-0 rounded-full px-2.5 py-1 text-sm font-extrabold" style={{ background: "var(--lime)", color: "var(--lime-ink)" }}>맞춤 {card.fit}점</span>
         </span>
-        <span className="mt-1.5 block text-sm leading-relaxed text-[var(--dim)]">{item.why}</span>
+        <span className="mt-1.5 block text-sm leading-relaxed text-[var(--dim)]">{card.why}</span>
         <span className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold">
-          <span>네이버 검색량 {fmt(item.vol)} <span className="font-normal text-[var(--dim)]">(샘플)</span></span>
-          <span>구글 {fmt(gMetrics.vol)}</span>
-          <span>경쟁도 {item.comp}</span>
-          <span className={analysis.chance === "높음" ? "text-[var(--accent)]" : "text-[var(--dim)]"}>노출 가능성 {analysis.chance}</span>
+          <span>네이버 검색량 {fmt(card.vol)} <span className="font-normal text-[var(--dim)]">(샘플)</span></span>
+          <span>구글 {fmt(card.googleVol)}</span>
+          <span>경쟁도 {card.comp}</span>
+          <span className={card.chance === "높음" ? "text-[var(--accent)]" : "text-[var(--dim)]"}>노출 가능성 {card.chance}</span>
         </span>
         <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-[var(--surface2)]" aria-hidden="true">
-          <span className="block h-full rounded-full" style={{ width: `${item.comp}%`, background: item.comp >= 60 ? "var(--coral)" : "var(--accent)" }} />
+          <span className="block h-full rounded-full" style={{ width: `${card.comp}%`, background: card.comp >= 60 ? "var(--coral)" : "var(--accent)" }} />
         </span>
-        <span className="mt-2 block text-xs font-semibold text-[var(--dim)]">{reason}</span>
+        <span className="mt-2 block text-xs font-semibold text-[var(--dim)]">{card.reason}</span>
       </button>
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5" aria-label="함께 볼 키워드">
-        <span className="mono text-[10px] font-bold tracking-widest text-[var(--dim)]">함께 볼 키워드</span>
-        {related.map((r) => <span key={r} className="rounded bg-[var(--surface2)] px-2 py-1 text-xs font-semibold text-[var(--dim)]">{r}</span>)}
-      </div>
+      {card.related.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5" aria-label="함께 볼 키워드">
+          <span className="mono text-[10px] font-bold tracking-widest text-[var(--dim)]">함께 볼 키워드</span>
+          {card.related.map((r) => <span key={r} className="rounded bg-[var(--surface2)] px-2 py-1 text-xs font-semibold text-[var(--dim)]">{r}</span>)}
+        </div>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-dashed border-[var(--border)] pt-3">
         <button type="button" onClick={() => onFeedback("written")} className="rounded-full px-4 py-2 text-sm font-extrabold ring-1 ring-[var(--border)]">완료</button>
         <button type="button" onClick={() => onFeedback("notfit")} className="rounded-full px-4 py-2 text-sm font-extrabold ring-1 ring-[var(--border)]">패스</button>
@@ -541,13 +495,13 @@ function KeywordCard({ scored, rank, blog, plan, experienced, open, saved, onTog
       {open && (
         <div className="mt-4 border-t border-[var(--border)] pt-4">
           <div className="rounded-lg bg-[var(--surface2)] p-3.5">
-            <p className="text-sm font-extrabold">{analysis.verdict}</p>
-            <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{analysis.verdictDetail} 수치는 샘플 데이터예요.</p>
+            <p className="text-sm font-extrabold">{a.verdict}</p>
+            <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{a.verdictDetail} 수치는 샘플 데이터예요.</p>
             <dl className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-              <div><dt className="text-xs font-bold text-[var(--dim)]">월 검색량</dt><dd className="mt-0.5 font-extrabold">{fmt(item.vol)}회</dd><dd className="text-xs text-[var(--dim)]">모바일 {fmt(analysis.mobileVol)}</dd></div>
-              <div><dt className="text-xs font-bold text-[var(--dim)]">최근 30일 발행</dt><dd className="mt-0.5 font-extrabold">{fmt(analysis.recent30Docs)}개</dd></div>
-              <div><dt className="text-xs font-bold text-[var(--dim)]">첫 화면 블로그</dt><dd className="mt-0.5 font-extrabold">{analysis.firstPageBlogs}개</dd><dd className="text-xs text-[var(--dim)]">위 {analysis.topBlogs} · 아래 {analysis.bottomBlogs}</dd></div>
-              <div><dt className="text-xs font-bold text-[var(--dim)]">최근 트렌드</dt><dd className="mt-0.5 font-extrabold" style={{ color: analysis.trendPct >= 0 ? "var(--accent)" : "var(--coral)" }}>{analysis.trendPct >= 0 ? "+" : ""}{analysis.trendPct}%</dd></div>
+              <div><dt className="text-xs font-bold text-[var(--dim)]">월 검색량</dt><dd className="mt-0.5 font-extrabold">{fmt(card.vol)}회</dd><dd className="text-xs text-[var(--dim)]">모바일 {fmt(a.mobileVol)}</dd></div>
+              <div><dt className="text-xs font-bold text-[var(--dim)]">최근 30일 발행</dt><dd className="mt-0.5 font-extrabold">{fmt(a.recent30Docs)}개</dd></div>
+              <div><dt className="text-xs font-bold text-[var(--dim)]">첫 화면 블로그</dt><dd className="mt-0.5 font-extrabold">{a.firstPageBlogs}개</dd><dd className="text-xs text-[var(--dim)]">위 {a.topBlogs} · 아래 {a.bottomBlogs}</dd></div>
+              <div><dt className="text-xs font-bold text-[var(--dim)]">최근 트렌드</dt><dd className="mt-0.5 font-extrabold" style={{ color: a.trendPct >= 0 ? "var(--accent)" : "var(--coral)" }}>{a.trendPct >= 0 ? "+" : ""}{a.trendPct}%</dd></div>
             </dl>
           </div>
 
@@ -566,19 +520,19 @@ function KeywordCard({ scored, rank, blog, plan, experienced, open, saved, onTog
                 <button type="button" onClick={() => onCopy(hashtags.join(" "), "해시태그 10개")} className="mt-2 rounded-full bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold ring-1 ring-[var(--border)]">해시태그 복사</button>
               </div>)}
             {titleList(google, "구글용", "G", "#4285f4", "워드프레스 · 티스토리 · 검색 의도 설명형",
-              conf.slug ? (
+              seo ? (
                 <div className="space-y-2.5 text-sm leading-relaxed">
                   <div>
                     <p className="text-xs font-extrabold">영문 슬러그</p>
                     <p className="mt-1 flex items-center justify-between gap-2">
-                      <code className="mono break-all text-[13px] font-semibold">/{slugFor(item)}</code>
-                      <button type="button" aria-label="영문 슬러그 복사" onClick={() => onCopy(slugFor(item), "슬러그")} className="shrink-0 rounded-full bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold ring-1 ring-[var(--border)]">복사</button>
+                      <code className="mono break-all text-[13px] font-semibold">/{seo.slug}</code>
+                      <button type="button" aria-label="영문 슬러그 복사" onClick={() => onCopy(seo.slug, "슬러그")} className="shrink-0 rounded-full bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold ring-1 ring-[var(--border)]">복사</button>
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs font-extrabold">메타 설명 ({metaDescriptionFor(item).length}자)</p>
-                    <p className="mt-1 text-[var(--dim)]">{metaDescriptionFor(item)}</p>
-                    <button type="button" onClick={() => onCopy(metaDescriptionFor(item), "메타 설명")} className="mt-1.5 rounded-full bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold ring-1 ring-[var(--border)]">메타 설명 복사</button>
+                    <p className="text-xs font-extrabold">메타 설명 ({seo.meta.length}자)</p>
+                    <p className="mt-1 text-[var(--dim)]">{seo.meta}</p>
+                    <button type="button" onClick={() => onCopy(seo.meta, "메타 설명")} className="mt-1.5 rounded-full bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold ring-1 ring-[var(--border)]">메타 설명 복사</button>
                   </div>
                 </div>
               ) : <LockedBox feature="영문 슬러그와 메타 설명" planName="베이직" onPricing={onPricing} />)}
@@ -586,18 +540,18 @@ function KeywordCard({ scored, rank, blog, plan, experienced, open, saved, onTog
 
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <div>
-              <SectionTitle right={conf.slug ? <button type="button" onClick={() => onCopy(outline.map((o) => `## ${o}`).join("\n"), "목차")} className="rounded-full bg-[var(--surface2)] px-3 py-1 text-xs font-extrabold">전체 복사</button> : undefined}>H2 목차</SectionTitle>
-              {conf.slug ? (
+              <SectionTitle right={seo ? <button type="button" onClick={() => onCopy(seo.outline.map((o) => `## ${o}`).join("\n"), "목차")} className="rounded-full bg-[var(--surface2)] px-3 py-1 text-xs font-extrabold">전체 복사</button> : undefined}>H2 목차</SectionTitle>
+              {seo ? (
                 <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-relaxed">
-                  {outline.map((o) => <li key={o}>{o}</li>)}
+                  {seo.outline.map((o) => <li key={o}>{o}</li>)}
                 </ol>
               ) : <div className="mt-2"><LockedBox feature="바로 쓰는 H2 목차" planName="베이직" onPricing={onPricing} /></div>}
             </div>
             <div>
               <SectionTitle>도입 첫 문장 · {blog.tone}</SectionTitle>
-              {conf.slug ? (
+              {seo ? (
                 <p className="mt-2 rounded-lg bg-[var(--surface2)] p-3 text-sm leading-relaxed" style={{ borderLeft: `3px solid ${meta.color}` }}>
-                  {introFor(item, blog.tone, experienced)}
+                  {seo.intro}
                 </p>
               ) : <div className="mt-2"><LockedBox feature="말투에 맞춘 도입 문장" planName="베이직" onPricing={onPricing} /></div>}
             </div>
@@ -605,7 +559,7 @@ function KeywordCard({ scored, rank, blog, plan, experienced, open, saved, onTog
 
           <div className="mt-5">
             <SectionTitle>수익성 · 예상 CPC</SectionTitle>
-            {conf.cpc ? (
+            {cpc ? (
               <div className="mt-2 grid grid-cols-3 gap-2">
                 <div className="rounded-lg bg-[var(--surface2)] p-3"><p className="mono text-[10px] tracking-widest text-[var(--dim)]">예상 CPC</p><p className="mono mt-1 text-lg font-extrabold">{fmt(cpc.est)}<span className="text-xs font-semibold text-[var(--dim)]">원</span></p></div>
                 <div className="rounded-lg bg-[var(--surface2)] p-3"><p className="mono text-[10px] tracking-widest text-[var(--dim)]">단가 범위</p><p className="mono mt-1 text-sm font-extrabold">{fmt(cpc.low)}~{fmt(cpc.high)}원</p></div>
@@ -619,9 +573,9 @@ function KeywordCard({ scored, rank, blog, plan, experienced, open, saved, onTog
             ) : <div className="mt-2"><LockedBox feature="예상 CPC 단가와 수익성 점수" planName="프로" onPricing={onPricing} /></div>}
           </div>
 
-          <p className="mt-4 rounded-lg bg-[var(--surface2)] p-3 text-sm leading-relaxed"><strong>주의:</strong> {item.avoid}</p>
+          <p className="mt-4 rounded-lg bg-[var(--surface2)] p-3 text-sm leading-relaxed"><strong>주의:</strong> {card.avoid}</p>
           <button type="button"
-            onClick={() => onCopy(`[네이버용 제목]\n${naver[0] ?? item.kw}\n[해시태그]\n${hashtags.join(" ")}\n\n[구글용 제목]\n${google[0] ?? item.kw}${conf.slug ? `\n[슬러그] ${slugFor(item)}\n[메타 설명] ${metaDescriptionFor(item)}\n\n[H2 목차]\n${outline.map((o) => `- ${o}`).join("\n")}` : ""}`, "제목과 목차")}
+            onClick={() => onCopy(`[네이버용 제목]\n${naver[0]?.text ?? card.kw}\n[해시태그]\n${hashtags.join(" ")}\n\n[구글용 제목]\n${google[0]?.text ?? card.kw}${seo ? `\n[슬러그] ${seo.slug}\n[메타 설명] ${seo.meta}\n\n[H2 목차]\n${seo.outline.map((o) => `- ${o}`).join("\n")}` : ""}`, "제목과 목차")}
             className="mt-3 rounded-full bg-[var(--surface2)] px-4 py-2 text-sm font-extrabold">
             네이버·구글 제목 한 번에 복사
           </button>
@@ -631,32 +585,42 @@ function KeywordCard({ scored, rank, blog, plan, experienced, open, saved, onTog
   );
 }
 
-function ScanTab({ blog, plan, experienced, setExperienced, scanCount, setScanCount, history, setHistory, savedSet, cardProps, onPricing, onNotice }: {
+function ScanTab({ blog, plan, experienced, setExperienced, levelOverride, toneOverride, scansToday, onScanned, history, setHistory, cardProps, onPricing, onNotice }: {
   blog: BlogProfile; plan: Plan; experienced: boolean; setExperienced: (v: boolean) => void;
-  scanCount: number; setScanCount: (fn: (n: number) => number) => void;
+  levelOverride: Level | ""; toneOverride: string;
+  scansToday: number; onScanned: () => void;
   history: string[]; setHistory: (fn: (h: string[]) => string[]) => void;
-  savedSet: Set<string>;
-  cardProps: (s: Scored) => Omit<CardProps, "rank" | "open" | "onToggle">;
+  cardProps: (c: CardDTO) => Omit<CardProps, "rank" | "open" | "onToggle">;
   onPricing: () => void; onNotice: (msg: string) => void;
 }) {
   const [input, setInput] = useState("");
   const [catOverride, setCatOverride] = useState<Category | "auto">("auto");
-  const [result, setResult] = useState<{ item: KeywordItem; detected: Category; confidence: number } | null>(null);
+  const [result, setResult] = useState<{ card: CardDTO; confidence: number; auto: boolean } | null>(null);
   const [open, setOpen] = useState(true);
   const conf = PLAN[plan];
-  const remaining = conf.scans === Infinity ? "무제한" : `${Math.max(0, conf.scans - scanCount)}회 남음`;
+  const remaining = conf.scans === null ? "무제한" : `${Math.max(0, conf.scans - scansToday)}회 남음`;
+
+  const scan = useMutation({
+    mutationFn: (kw: string) => api.scanKeyword({
+      blogKey: blog.key, level: levelOverride || undefined, tone: toneOverride || undefined, experienced,
+      keyword: kw, category: catOverride,
+    }),
+    onSuccess: (res, kw) => {
+      setResult({ card: res.card, confidence: res.confidence, auto: catOverride === "auto" });
+      setOpen(true);
+      setHistory((h) => [kw, ...h.filter((x) => x !== kw)].slice(0, 8));
+    },
+    onError: (e) => {
+      onNotice(errorText(e, "검사하지 못했어요. 다시 눌러 주세요."));
+      if (e instanceof Error && "status" in e && (e as { status: number }).status === 402) onPricing();
+    },
+    onSettled: onScanned,
+  });
 
   const runScan = (kwRaw: string) => {
-    const kw = kwRaw.trim();
+    const kw = kwRaw.trim().replace(/\s+/g, " ");
     if (kw.length < 2) { onNotice("키워드를 두 글자 이상 입력해 주세요."); return; }
-    if (scanCount >= conf.scans) { onNotice(`${conf.name} 요금제는 하루 ${conf.scans}회까지 검사할 수 있어요.`); onPricing(); return; }
-    const detected = detectCategory(kw);
-    const cat = catOverride === "auto" ? detected.cat : catOverride;
-    const item = customKeywordItem(kw, cat);
-    setResult({ item: { ...item, cat }, detected: detected.cat, confidence: detected.confidence });
-    setOpen(true);
-    setScanCount((n) => n + 1);
-    setHistory((h) => [kw, ...h.filter((x) => x !== kw)].slice(0, 8));
+    scan.mutate(kw);
   };
 
   return (
@@ -664,8 +628,8 @@ function ScanTab({ blog, plan, experienced, setExperienced, scanCount, setScanCo
       <p className="mono text-[11px] tracking-[0.16em] text-[var(--dim)]">DESK 02 · 직접 검사</p>
       <h1 className="mt-2 text-[28px] font-extrabold leading-tight tracking-tight">키워드 하나를 넣어 보세요</h1>
       <p className="mt-2 max-w-xl text-[15px] leading-relaxed text-[var(--dim)]">
-        분야를 자동으로 판별해 네이버·구글 제목, 해시태그, 영문 슬러그까지 만들어요.
-        함께 볼 키워드는 같은 분야에서 기한 걸린 것부터 보여 드려요.
+        분야를 자동으로 판별해 네이버·구글 제목과 해시태그를 만들어요.
+        같은 날 같은 키워드를 다시 검사하면 횟수를 더 쓰지 않아요.
       </p>
       <form className="mt-5 rounded-[var(--radius)] bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]"
         onSubmit={(e: FormEvent) => { e.preventDefault(); runScan(input); }}>
@@ -677,7 +641,7 @@ function ScanTab({ blog, plan, experienced, setExperienced, scanCount, setScanCo
               placeholder="예: 자동차세 연납" enterKeyHint="search"
               className="w-full rounded-xl bg-[var(--surface2)] py-3 pl-9 pr-3 text-base ring-1 ring-[var(--border)]" />
           </div>
-          <button type="submit" className="shrink-0 rounded-xl bg-[var(--text)] px-5 py-3 text-sm font-extrabold text-[var(--bg)]">검사</button>
+          <button type="submit" disabled={scan.isPending} className="shrink-0 rounded-xl bg-[var(--text)] px-5 py-3 text-sm font-extrabold text-[var(--bg)] disabled:opacity-50">검사</button>
         </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <div>
@@ -690,14 +654,14 @@ function ScanTab({ blog, plan, experienced, setExperienced, scanCount, setScanCo
           </div>
           <div>
             <p className="text-xs font-extrabold text-[var(--dim)]">지금 조건</p>
-            <p className="mt-1.5 text-sm font-semibold">{blog.name} · {blog.level} · {blog.tone}</p>
+            <p className="mt-1.5 text-sm font-semibold">{blog.name} · {levelOverride || blog.level} · {toneOverride || blog.tone}</p>
             <label className="mt-2 flex items-center gap-2 text-sm font-semibold">
               <input type="checkbox" checked={experienced} onChange={(e) => setExperienced(e.target.checked)} className="h-4 w-4" />
               이 주제, 직접 경험했어요
             </label>
           </div>
         </div>
-        <p className="mono mt-3 text-right text-[11px] text-[var(--dim)]">오늘 검사 {scanCount}회 · {remaining}</p>
+        <p className="mono mt-3 text-right text-[11px] text-[var(--dim)]">오늘 검사 {scansToday}회 · {remaining}</p>
       </form>
 
       {result && (
@@ -705,15 +669,12 @@ function ScanTab({ blog, plan, experienced, setExperienced, scanCount, setScanCo
           <p className="mb-2 flex flex-wrap items-center gap-2 text-sm">
             <span className="font-extrabold">판별 결과</span>
             <span className="rounded-full bg-[var(--surface)] px-2.5 py-1 text-xs font-extrabold ring-1 ring-[var(--border)]">
-              {CATEGORY_META[result.item.cat].label}{catOverride === "auto" ? (result.confidence > 0 ? " · 자동 판별" : " · 기본값, 분야를 직접 골라 보세요") : " · 직접 지정"}
+              {CATEGORY_META[result.card.cat].label}{result.auto ? (result.confidence > 0 ? " · 자동 판별" : " · 기본값, 분야를 직접 골라 보세요") : " · 직접 지정"}
             </span>
             <span className="text-xs text-[var(--dim)]">수치는 샘플 분석값이에요</span>
           </p>
           <ol className="grid gap-3">
-            <KeywordCard
-              {...cardProps({ item: result.item, fit: Math.max(55, Math.min(97, 100 - result.item.comp)), reason: "직접 검사한 키워드예요" })}
-              rank={0} open={open} onToggle={() => setOpen((v) => !v)}
-              saved={savedSet.has(`${blog.key}::${result.item.kw}`)} />
+            <KeywordCard {...cardProps(result.card)} rank={0} open={open} onToggle={() => setOpen((v) => !v)} />
           </ol>
         </div>
       )}
@@ -745,7 +706,7 @@ interface SavedState {
 function SavedTab({ state, blog, onCopy, onUnsave, onClearFeedback, invalidate, onNotice }: {
   state: SavedState | undefined; blog: BlogProfile;
   onCopy: (text: string, label: string) => void;
-  onUnsave: (s: { blogKey: string; blogName: string; keyword: string; title: string }) => void;
+  onUnsave: (s: { blogKey: string; keyword: string; title: string }) => void;
   onClearFeedback: (keyword: string) => void;
   invalidate: () => void; onNotice: (msg: string) => void;
 }) {
@@ -754,7 +715,7 @@ function SavedTab({ state, blog, onCopy, onUnsave, onClearFeedback, invalidate, 
   const addNote = useMutation({
     mutationFn: (text: string) => api.addNote({ text }),
     onSuccess: () => { setNoteText(""); onNotice("개선 메모를 남겼어요."); },
-    onError: () => setNoteError("메모를 저장하지 못했어요."),
+    onError: (e) => setNoteError(errorText(e, "메모를 저장하지 못했어요.")),
     onSettled: invalidate,
   });
   const deleteNote = useMutation({
@@ -783,7 +744,7 @@ function SavedTab({ state, blog, onCopy, onUnsave, onClearFeedback, invalidate, 
               <div className="mt-3 flex gap-2">
                 <button type="button" onClick={() => onCopy(s.title || s.keyword, "제목")} className="rounded-full bg-[var(--surface2)] px-4 py-2 text-sm font-bold">제목 복사</button>
                 <button type="button" aria-label={`${s.keyword} 저장 취소`}
-                  onClick={() => onUnsave({ blogKey: s.blogKey, blogName: s.blogName, keyword: s.keyword, title: s.title })}
+                  onClick={() => onUnsave({ blogKey: s.blogKey, keyword: s.keyword, title: s.title })}
                   className="rounded-full px-4 py-2 text-sm font-bold text-[var(--coral)] ring-1 ring-[var(--border)]">저장 취소</button>
               </div>
             </li>
@@ -817,7 +778,7 @@ function SavedTab({ state, blog, onCopy, onUnsave, onClearFeedback, invalidate, 
       }}>
         <label htmlFor="note" className="text-sm font-bold">개선 메모</label>
         <div className="mt-1.5 flex gap-2">
-          <input {...FIELDS.addNote.text} id="note" value={noteText} onChange={(e) => setNoteText(e.target.value)}
+          <input maxLength={300} id="note" value={noteText} onChange={(e) => setNoteText(e.target.value)}
             placeholder="예: 경쟁도가 뭔지 설명이 필요해요"
             className="min-w-0 flex-1 rounded-[var(--radius)] bg-[var(--surface)] px-3 py-2.5 ring-1 ring-[var(--border)]" />
           <button type="submit" disabled={addNote.isPending} className="shrink-0 rounded-[var(--radius)] bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50">남기기</button>
@@ -836,10 +797,10 @@ function SavedTab({ state, blog, onCopy, onUnsave, onClearFeedback, invalidate, 
   );
 }
 
-function PricingTab({ plan, onPick }: { plan: Plan; onPick: (p: Plan) => void }) {
+function PricingTab({ plan }: { plan: Plan }) {
   const [yearly, setYearly] = useState(false);
   const rows: [string, string, string, string][] = [
-    ["맞춤 키워드", "3개", "8개", "전체"],
+    ["분야별 맞춤 키워드", "하루 3개", "하루 8개", "하루 12개"],
     ["네이버·구글 제목", "각 1개", "각 3개", "각 3개"],
     ["해시태그 10개", "열림", "열림", "열림"],
     ["영문 슬러그·메타 설명", "—", "열림", "열림"],
@@ -855,7 +816,7 @@ function PricingTab({ plan, onPick }: { plan: Plan; onPick: (p: Plan) => void })
       <h1 className="mt-2 text-[28px] font-extrabold leading-tight tracking-tight">쓰는 만큼 열립니다</h1>
       <p className="mt-2 max-w-xl text-[15px] leading-relaxed text-[var(--dim)]">
         하루 세 개로 시작해도 되고, 매일 쓰는 사람은 베이직부터, 수익까지 계산하는 운영자는 프로예요.
-        프로토타입이라 실제 결제는 없어요. 바꿔 보면 잠금이 어떻게 풀리는지 확인할 수 있어요.
+        결제 연동을 준비하고 있어요. 지금은 요금제를 직접 바꿀 수 없어요.
       </p>
       <div className="mt-4 flex items-center gap-3">
         <div className="flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-1" role="group" aria-label="결제 주기">
@@ -868,7 +829,7 @@ function PricingTab({ plan, onPick }: { plan: Plan; onPick: (p: Plan) => void })
       </div>
 
       <div className="mt-5 grid gap-3 md:grid-cols-3">
-        {(Object.keys(PLAN) as Plan[]).map((key) => {
+        {PLANS.map((key) => {
           const p = PLAN[key];
           const current = plan === key;
           const price = yearly ? p.priceYear : p.price;
@@ -892,11 +853,10 @@ function PricingTab({ plan, onPick }: { plan: Plan; onPick: (p: Plan) => void })
                   </li>
                 ))}
               </ul>
-              <button type="button" disabled={current} onClick={() => onPick(key)}
-                className={`mt-5 w-full rounded-full py-3 text-sm font-extrabold ${current ? "bg-[var(--surface2)] text-[var(--dim)]" : key === "pro" ? "bg-[var(--text)] text-[var(--bg)]" : "ring-1 ring-[var(--border)]"}`}>
-                {current ? "사용 중" : key === "free" ? "무료로 전환" : "이 플랜으로 체험"}
+              <button type="button" disabled
+                className={`mt-5 w-full rounded-full py-3 text-sm font-extrabold ${current ? "bg-[var(--surface2)] text-[var(--dim)]" : "text-[var(--dim)] ring-1 ring-[var(--border)]"}`}>
+                {current ? "사용 중" : key === "free" ? "기본 요금제" : "결제 연동 준비 중"}
               </button>
-              {p.price > 0 && <p className="mt-2 text-center text-xs text-[var(--dim)]">14일 무료 체험 후 월 {fmt(p.price)}원</p>}
             </article>
           );
         })}
@@ -952,12 +912,12 @@ function BlogForm({ onCreated, invalidate }: { onCreated: (id: number) => void; 
   const [level, setLevel] = useState<Level>("성장");
   const [written, setWritten] = useState("");
   const [tone, setTone] = useState(TONES[0] ?? "담백한 정보형");
-  const [cadence, setCadence] = useState("매일 1편");
+  const [cadence, setCadence] = useState<"매일 1편" | "주 3편" | "주 1편">("매일 1편");
   const [error, setError] = useState("");
   const create = useMutation({
     mutationFn: () => api.createBlog({ name: name.trim(), topic, level, writtenTopics: written, tone, cadence }),
     onSuccess: (res) => onCreated(res.id),
-    onError: () => setError("등록하지 못했어요. 다시 눌러 주세요."),
+    onError: (e) => setError(errorText(e, "등록하지 못했어요. 다시 눌러 주세요.")),
     onSettled: invalidate,
   });
   const inputCls = "mt-1.5 w-full rounded-lg bg-[var(--surface2)] px-3 py-2.5 ring-1 ring-[var(--border)]";
@@ -973,7 +933,7 @@ function BlogForm({ onCreated, invalidate }: { onCreated: (id: number) => void; 
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
           <label htmlFor="blog-name" className="text-sm font-bold">블로그 이름</label>
-          <input {...FIELDS.createBlog.name} id="blog-name" value={name} onChange={(e) => setName(e.target.value)}
+          <input maxLength={40} id="blog-name" value={name} onChange={(e) => setName(e.target.value)}
             placeholder="예: 내 여행 블로그" className={inputCls} />
         </div>
         <div>
@@ -996,12 +956,12 @@ function BlogForm({ onCreated, invalidate }: { onCreated: (id: number) => void; 
         </div>
         <div className="sm:col-span-2">
           <label htmlFor="blog-written" className="text-sm font-bold">이미 쓴 글 (쉼표로 구분)</label>
-          <input {...FIELDS.createBlog.writtenTopics} id="blog-written" value={written} onChange={(e) => setWritten(e.target.value)}
+          <input maxLength={500} id="blog-written" value={written} onChange={(e) => setWritten(e.target.value)}
             placeholder="예: 연말정산, 종부세" className={inputCls} />
         </div>
         <div>
           <label htmlFor="blog-cadence" className="text-sm font-bold">발행 주기</label>
-          <select id="blog-cadence" value={cadence} onChange={(e) => setCadence(e.target.value)} className={inputCls}>
+          <select id="blog-cadence" value={cadence} onChange={(e) => setCadence(e.target.value as typeof cadence)} className={inputCls}>
             {["매일 1편", "주 3편", "주 1편"].map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>

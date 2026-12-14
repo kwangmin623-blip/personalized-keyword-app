@@ -1,28 +1,46 @@
-import { spaceQueryClient } from "@hatch/space-sdk/client";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import "./theme.css";
+import { AuthScreen } from "./Auth";
+import { ApiError, auth, fetchMe } from "./api";
 
-const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
-if (!rootEl) {
-  throw new Error("missing generated space root element");
+// 세션이 끝나면(401) 로그인 화면으로 돌려보냅니다.
+const onError = (e: unknown) => {
+  if (e instanceof ApiError && e.status === 401) void queryClient.invalidateQueries({ queryKey: ["me"] });
+};
+const queryClient = new QueryClient({
+  queryCache: new QueryCache({ onError }),
+  mutationCache: new MutationCache({ onError }),
+  defaultOptions: { queries: { retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 2, refetchOnWindowFocus: false } },
+});
+
+// 로그인·로그아웃 때 이전 사용자의 화면 데이터를 지우고 내 정보를 다시 불러옵니다.
+async function resetSession(qc: QueryClient) {
+  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+  await qc.resetQueries({ queryKey: ["me"] });
 }
 
-// If you edit this file: keep `<QueryClientProvider client={spaceQueryClient}>`
-// wrapping the app (every space shares the SDK's QueryClient), and keep
-// BOTH the `hatch-space-root` class AND the `data-hatch-space-root`
-// attribute on the outer div. The SDK styles select on
-// `.hatch-space-root[data-hatch-space-root]` to apply mobile safe-area
-// insets (notches, gesture bars, etc.), correct viewport sizing, and the
-// hosting header/chrome offsets — dropping either breaks layout silently.
+function Root() {
+  const qc = useQueryClient();
+  const me = useQuery({ queryKey: ["me"], queryFn: fetchMe, staleTime: Infinity });
+  if (me.isPending) return <p className="p-6 text-sm text-[var(--dim)]">불러오는 중이에요…</p>;
+  if (me.isError) return <p role="alert" className="p-6 text-sm">서버에 연결하지 못했어요. 잠시 뒤 새로고침해 주세요.</p>;
+  if (!me.data) return <AuthScreen onDone={() => { void resetSession(qc); }} />;
+  return (
+    <App
+      email={me.data.email}
+      onLogout={async () => { await auth.logout().catch(() => undefined); await resetSession(qc); }}
+    />
+  );
+}
+
+const rootEl = document.getElementById("root");
+if (!rootEl) throw new Error("missing #root");
 createRoot(rootEl).render(
   <StrictMode>
-    <QueryClientProvider client={spaceQueryClient}>
-      <div className="hatch-space-root" data-hatch-space-root>
-        <App />
-      </div>
+    <QueryClientProvider client={queryClient}>
+      <Root />
     </QueryClientProvider>
   </StrictMode>,
 );

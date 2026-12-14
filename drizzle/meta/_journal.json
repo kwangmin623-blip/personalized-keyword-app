@@ -15,6 +15,13 @@
       "when": 1797086801974,
       "tag": "0002_prototype_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797086802975,
+      "tag": "0003_accounts",
+      "breakpoints": true
     }
   ]
 }
