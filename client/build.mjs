@@ -9,7 +9,13 @@
 //     Muse (말랑이) artifact builder (entrypoint, outdir, NODE_ENV define, asset
 //     naming, tailwind plugin).
 //
-// The host build is opt-in (`HOST_SDK_BUILD=1`) on purpose:
+// The host build is opt-in on purpose. Two flags select it, and they mean the
+// same thing:
+//   - `HOST_SDK_BUILD=1` — set by hand when running a build inside the Muse
+//     sandbox;
+//   - `HATCH_SPACES_BUILD_DRIVER=1` — set by the Muse artifact builder itself,
+//     so the host build is taken without anyone typing a flag.
+// Opt-in matters because:
 //   - outside the artifact builder the SDK's manual-build guard can terminate
 //     the process, so it is not something a normal `bun run build:client`
 //     should run into;
@@ -20,6 +26,7 @@
 //   bun run build:client                            (portable build)
 //   PORTABLE_CLIENT_BUILD=1 bun ./client/build.mjs  (same, named explicitly)
 //   HOST_SDK_BUILD=1        bun ./client/build.mjs  (host SDK builder; no fallback)
+//   HATCH_SPACES_BUILD_DRIVER=1 bun ./client/build.mjs (same host builder; artifact-builder flag)
 
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -31,6 +38,9 @@ const outDir = path.join(clientDir, "dist");
 
 const forcePortable = process.env.PORTABLE_CLIENT_BUILD === "1";
 const forceSdk = process.env.HOST_SDK_BUILD === "1";
+/** Set by the Muse artifact builder when it wants the host SDK bundler. */
+const artifactDriver = process.env.HATCH_SPACES_BUILD_DRIVER === "1";
+const useHostSdk = forceSdk || artifactDriver;
 
 /** True only when the SDK package itself is absent, not when it fails to build. */
 function isMissingModule(error) {
@@ -103,13 +113,16 @@ async function buildPortable() {
   console.log(`portable client build → ${path.relative(root, outDir)}/index.html`);
 }
 
-if (forcePortable && forceSdk) {
+if (forcePortable && useHostSdk) {
+  const hostFlag = forceSdk
+    ? "HOST_SDK_BUILD=1"
+    : "HATCH_SPACES_BUILD_DRIVER=1";
   throw new Error(
-    "PORTABLE_CLIENT_BUILD=1 and HOST_SDK_BUILD=1 ask for different bundlers. Pick one.",
+    `PORTABLE_CLIENT_BUILD=1 and ${hostFlag} ask for different bundlers. Pick one.`,
   );
 }
 
-if (forceSdk) {
+if (useHostSdk) {
   await buildWithHostSdk();
 } else {
   // Default, and also the explicit PORTABLE_CLIENT_BUILD=1 path.
