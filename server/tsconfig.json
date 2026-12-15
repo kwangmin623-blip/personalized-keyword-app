@@ -7,6 +7,7 @@
     "rootDir": ".",
     "tsBuildInfoFile": "./.tsbuildinfo.server",
     "paths": {
+      "@hatch/space-sdk": ["../shims/space-sdk/index.d.ts"],
       "@space/privileged": ["./.generated/privileged.contract"]
     }
   },

@@ -22,6 +22,27 @@
 
 이 코드는 Muse 웹 아티팩트 런타임을 기준으로 만든 프로토타입입니다. 일반 웹 서버에 바로 배포하려면 런타임 의존성을 교체하는 작업이 필요합니다.
 
+## 설치와 빌드
+
+클론한 뒤 Bun(1.3 이상)으로 바로 설치·검사·빌드할 수 있습니다.
+
+```bash
+bun install
+bun run typecheck      # client와 server 타입 검사
+bun run build:client   # client/dist/ 에 정적 프리뷰 생성
+```
+
+- `bun run build:client`는 Muse 런타임 안에서는 호스트 SDK 번들러(`@hatch/space-sdk/build`)를 그대로 쓰고, SDK가 없는 환경에서는 같은 역할을 하는 `Bun.build` 설정으로 넘어갑니다. 결과물 `client/dist/index.html`은 아무 정적 서버로 열어 볼 수 있습니다(데이터 호출은 `./actions`가 없어 실패 알림으로 처리됩니다).
+- `PORTABLE_CLIENT_BUILD=1`로 SDK 없이 빌드하도록 강제하고, `HOST_SDK_BUILD=1`로 SDK가 없을 때 바로 실패하게 할 수 있습니다.
+- `bun run build:server`와 실제 서버 실행은 Muse 런타임이 제공하는 `@hatch/space-sdk`가 있어야 합니다. 그 패키지는 npm에 없고 Muse 샌드박스 안에만 있어서, 외부 클론에서는 서버 빌드 대신 클라이언트 빌드까지만 검증할 수 있습니다.
+- `bun run typecheck`는 `shims/space-sdk/index.d.ts`로 호스트 SDK 타입 자리를 채워 외부에서도 통과합니다.
+
+## 호스트 SDK 대체
+
+client는 원래 `@hatch/space-sdk`에서 React Query 클라이언트, 액션 클라이언트, 안전영역 상단 가림막, 실패 알림을 가져왔습니다. 이 패키지는 샌드박스 밖에서 설치할 수 없어서, 같은 역할을 `client/src/space/`에 두고 앱은 그쪽만 씁니다. 액션 호출 규약은 호스트와 같습니다(`POST ./actions`에 `{action, args}`).
+
+`server/`는 호스트가 넘겨주는 `ctx.db()`, `ctx.invalidateQueries()`, `defineAction`을 그대로 쓰므로 코드를 바꾸지 않았습니다. `shims/space-sdk/index.d.ts`는 타입 검사용 선언 파일이며 실행되지 않습니다.
+
 ## 공동 작업
 
 작업 전에 `AGENTS.md`를 먼저 읽어 주세요.
