@@ -9,3 +9,4 @@ app.db
 .env
 .env.*
 !.env.example
+.bun-cache/

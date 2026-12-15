@@ -65,4 +65,50 @@
   }
 }
 
+/* Space root, styled here because the app no longer loads the host SDK's
+   client stylesheet. These rules follow the SDK's own root spec:
+
+   - `[data-generated-space-root]` (see client/index.html) is the mount node.
+     The host keeps it pinned to the viewport (`position: fixed; inset: 0`), so
+     the space scrolls inside that node instead of scrolling the document.
+     Scrollbars are hidden because the host chrome owns the visible scrollbar.
+   - `.hatch-space-root[data-hatch-space-root]` (see client/src/main.tsx) is the
+     app's outer div. Its top padding clears the host header (`--header-height`,
+     0 outside the host) and its bottom padding takes whichever is larger: the
+     host's own bottom chrome (`--bottom-padding`) or the device home-indicator
+     inset. Left/right take the landscape notch insets.
+
+   Both custom properties fall back to 0px, so the portable build renders the
+   same page without a host. Keep both blocks and both attributes on the app
+   div — dropping either silently changes the space's margins inside Muse. */
+html,
+body {
+  min-height: 100%;
+}
+
+[data-generated-space-root] {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+[data-generated-space-root]::-webkit-scrollbar {
+  display: none;
+}
+
+.hatch-space-root[data-hatch-space-root] {
+  display: block;
+  box-sizing: border-box;
+  min-height: 100%;
+  padding-top: var(--header-height, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: max(var(--bottom-padding, 0px), env(safe-area-inset-bottom, 0px));
+  padding-left: env(safe-area-inset-left, 0px);
+  background: var(--bg);
+  color: var(--text);
+}
+
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
