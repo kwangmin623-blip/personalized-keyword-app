@@ -814,7 +814,7 @@ function SavedTab({ state, blog, onCopy, onUnsave, onClearFeedback, invalidate, 
       }}>
         <label htmlFor="note" className="text-sm font-bold">개선 메모</label>
         <div className="mt-1.5 flex gap-2">
-          <input name="addNote.text" id="note" value={noteText} onChange={(e) => setNoteText(e.target.value)}
+          <input name="addNote.text" id="note" value={noteText} maxLength={300} onChange={(e) => setNoteText(e.target.value)}
             placeholder="예: 경쟁도가 뭔지 설명이 필요해요"
             className="min-w-0 flex-1 rounded-[var(--radius)] bg-[var(--surface)] px-3 py-2.5 ring-1 ring-[var(--border)]" />
           <button type="submit" disabled={addNote.isPending} className="shrink-0 rounded-[var(--radius)] bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50">남기기</button>
@@ -970,7 +970,7 @@ function BlogForm({ onCreated, invalidate }: { onCreated: (id: number) => void; 
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
           <label htmlFor="blog-name" className="text-sm font-bold">블로그 이름</label>
-          <input name="createBlog.name" id="blog-name" value={name} onChange={(e) => setName(e.target.value)}
+          <input name="createBlog.name" id="blog-name" value={name} maxLength={40} onChange={(e) => setName(e.target.value)}
             placeholder="예: 내 여행 블로그" className={inputCls} />
         </div>
         <div>
@@ -993,7 +993,7 @@ function BlogForm({ onCreated, invalidate }: { onCreated: (id: number) => void; 
         </div>
         <div className="sm:col-span-2">
           <label htmlFor="blog-written" className="text-sm font-bold">이미 쓴 글 (쉼표로 구분)</label>
-          <input name="createBlog.writtenTopics" id="blog-written" value={written} onChange={(e) => setWritten(e.target.value)}
+          <input name="createBlog.writtenTopics" id="blog-written" value={written} maxLength={500} onChange={(e) => setWritten(e.target.value)}
             placeholder="예: 연말정산, 종부세" className={inputCls} />
         </div>
         <div>

@@ -1,15 +1,25 @@
 // Client bundle for the space.
 //
-// Inside the Muse (말랑이) artifact runtime, bundling is owned by the host SDK
-// (`@hatch/space-sdk/build`, see the SDK for the canonical Bun.build()
-// configuration: entrypoint, outdir, NODE_ENV define, asset naming, tailwind
-// plugin). That package exists only in the sandbox, so this script falls back
-// to an equivalent Bun.build() run when it cannot be imported — a plain clone,
-// another AI's machine or CI can then `bun install && bun run build:client`.
+// Two bundling paths:
+//   - portable build (default): the `Bun.build()` configuration below, written
+//     to `client/dist/` together with a standalone `index.html`, so a plain
+//     clone, another AI's machine or CI can run `bun install && bun run
+//     build:client` with no host SDK present.
+//   - host SDK build: `@hatch/space-sdk/build`, which owns bundling inside the
+//     Muse (말랑이) artifact builder (entrypoint, outdir, NODE_ENV define, asset
+//     naming, tailwind plugin).
 //
-// Force a path explicitly with:
-//   PORTABLE_CLIENT_BUILD=1 bun ./client/build.mjs   (portable build only)
-//   HOST_SDK_BUILD=1        bun ./client/build.mjs   (fail if the SDK is absent)
+// The host build is opt-in (`HOST_SDK_BUILD=1`) on purpose:
+//   - outside the artifact builder the SDK's manual-build guard can terminate
+//     the process, so it is not something a normal `bun run build:client`
+//     should run into;
+//   - an automatic fallback on any failure used to hide real bundling errors.
+//     A missing SDK is not a build result to paper over either — the forced
+//     path says so plainly and points at the portable build.
+//
+//   bun run build:client                            (portable build)
+//   PORTABLE_CLIENT_BUILD=1 bun ./client/build.mjs  (same, named explicitly)
+//   HOST_SDK_BUILD=1        bun ./client/build.mjs  (host SDK builder; no fallback)
 
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -22,8 +32,33 @@ const outDir = path.join(clientDir, "dist");
 const forcePortable = process.env.PORTABLE_CLIENT_BUILD === "1";
 const forceSdk = process.env.HOST_SDK_BUILD === "1";
 
+/** True only when the SDK package itself is absent, not when it fails to build. */
+function isMissingModule(error) {
+  const code = error?.code;
+  if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") return true;
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /cannot find (module|package)|could not resolve/i.test(message);
+}
+
 async function buildWithHostSdk() {
-  const sdk = await import("@hatch/space-sdk/build");
+  let sdk;
+  try {
+    sdk = await import("@hatch/space-sdk/build");
+  } catch (error) {
+    if (isMissingModule(error)) {
+      throw new Error(
+        [
+          "@hatch/space-sdk/build is not installed in this environment.",
+          "It only ships inside the Muse artifact builder. Run `bun run build:client`",
+          "(portable build) or `PORTABLE_CLIENT_BUILD=1 bun ./client/build.mjs` instead.",
+        ].join(" "),
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+
+  // Errors from the SDK's own bundler are reported as they are: no fallback.
   await sdk.buildClient();
 }
 
@@ -68,14 +103,15 @@ async function buildPortable() {
   console.log(`portable client build → ${path.relative(root, outDir)}/index.html`);
 }
 
-if (forcePortable) {
-  await buildPortable();
+if (forcePortable && forceSdk) {
+  throw new Error(
+    "PORTABLE_CLIENT_BUILD=1 and HOST_SDK_BUILD=1 ask for different bundlers. Pick one.",
+  );
+}
+
+if (forceSdk) {
+  await buildWithHostSdk();
 } else {
-  try {
-    await buildWithHostSdk();
-  } catch (error) {
-    if (forceSdk) throw error;
-    console.warn("host SDK build unavailable, falling back to the portable build");
-    await buildPortable();
-  }
+  // Default, and also the explicit PORTABLE_CLIENT_BUILD=1 path.
+  await buildPortable();
 }

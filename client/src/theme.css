@@ -38,6 +38,12 @@
   --space-muted: var(--dim);
   --space-border: var(--border);
   --space-accent: var(--accent);
+  /* Device safe-area insets (notch, home indicator, rounded corners).
+     `env()` resolves to 0px on hardware without them. */
+  --space-safe-top: env(safe-area-inset-top, 0px);
+  --space-safe-right: env(safe-area-inset-right, 0px);
+  --space-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --space-safe-left: env(safe-area-inset-left, 0px);
   font-family: Pretendard, -apple-system, BlinkMacSystemFont, "Noto Sans KR",
     "Malgun Gothic", sans-serif;
 }
@@ -63,6 +69,37 @@
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
     min-height: 2.25rem;
   }
+}
+
+/* Space root, styled here because the app no longer loads the host SDK's
+   client stylesheet.
+
+   The host mounts the space into `[data-generated-space-root]` (see
+   client/index.html) and sizes it to the full viewport; the app's outer div is
+   `.hatch-space-root[data-hatch-space-root]` (see client/src/main.tsx), which
+   the SDK sized and inset for the device safe area. Keep both rules — dropping
+   either one silently changes the space's margins inside Muse. */
+html,
+body {
+  min-height: 100%;
+}
+
+[data-generated-space-root] {
+  display: block;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.hatch-space-root[data-hatch-space-root] {
+  display: block;
+  box-sizing: border-box;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-top: var(--space-safe-top);
+  padding-right: var(--space-safe-right);
+  padding-bottom: var(--space-safe-bottom);
+  padding-left: var(--space-safe-left);
 }
 
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
